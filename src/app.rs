@@ -37,6 +37,9 @@ pub struct PulseStreamApp {
     theme_mode: ThemeMode,
     settings: AppSettings,
     streamer: AudioStreamer,
+    connect_requested: bool,
+    active_process_pid: Option<u32>,
+    waiting_for_process: bool,
     audio_rx: Option<flume::Receiver<AudioEvent>>,
     _tray_icon: Option<tray_icon::TrayIcon>,
     tray_exit_id: Option<tray_icon::menu::MenuId>,
@@ -92,7 +95,7 @@ impl Application for PulseStreamApp {
             devices,
             selected_device,
             processes,
-            selected_process: None,
+            selected_process: settings.selected_process.clone(),
             log_messages: std::collections::VecDeque::new(),
             scanning: false,
             capture_mode,
@@ -106,6 +109,9 @@ impl Application for PulseStreamApp {
             theme_mode,
             settings,
             streamer,
+            connect_requested: false,
+            active_process_pid: None,
+            waiting_for_process: false,
             audio_rx,
             _tray_icon: tray_icon,
             tray_exit_id,
@@ -144,52 +150,16 @@ impl Application for PulseStreamApp {
     fn update(&mut self, message: Message) -> Command<Message> {
         match message {
             Message::Connect => {
-                let server = self.state.server.trim().to_string();
-                if server.is_empty() {
-                    return Command::none();
-                }
-                let port: u16 = self.state.port.parse().unwrap_or(4714);
-                let rate: u32 = self.state.rate.parse().unwrap_or(48000);
-                let channels: u16 = self.state.channels.parse().unwrap_or(2);
-                let device_id = self.state.selected_device.as_ref().and_then(|d| {
-                    if d.id.is_empty() {
-                        None
-                    } else {
-                        Some(d.id.clone())
-                    }
-                });
-
-                let process_id = self.state.selected_process.as_ref().and_then(|name| {
-                    self.state
-                        .processes
-                        .iter()
-                        .find(|p| &p.name == name)
-                        .map(|p| p.pid)
-                });
-
-                let (final_device_id, final_mute) =
-                    if self.state.capture_mode == CaptureMode::VbCable {
-                        let vb_id = crate::audio::detect_vb_cable().map(|d| d.id);
-                        (vb_id, false)
-                    } else {
-                        (device_id, self.state.mute_local_output)
-                    };
-
-                self.save_settings();
-                self.streamer.start(crate::audio::StreamConfig {
-                    server,
-                    port,
-                    rate,
-                    channels,
-                    device_id: final_device_id,
-                    process_id,
-                    mute_local_output: final_mute,
-                    capture_mode: self.state.capture_mode.clone(),
-                });
+                self.connect_requested = true;
+                return self.connect_or_wait();
             }
 
             Message::Disconnect => {
+                self.connect_requested = false;
+                self.waiting_for_process = false;
+                self.active_process_pid = None;
                 self.streamer.stop();
+                self.state.stream_state = StreamState::Disconnected;
             }
 
             Message::ServerChanged(s) => self.state.server = s,
@@ -204,30 +174,30 @@ impl Application for PulseStreamApp {
             }
 
             Message::ProcessSelected(name) => {
-                let was_streaming = !matches!(self.state.stream_state, StreamState::Disconnected);
-
                 if name == "All apps (system audio)" {
                     self.state.selected_process = None;
                 } else {
                     self.state.selected_process = Some(name);
                 }
+                self.save_settings();
 
-                if was_streaming {
+                if self.connect_requested {
                     self.streamer.stop();
-                    self.state.log_messages.clear();
-                    return self.update(Message::Connect);
+                    self.active_process_pid = None;
+                    self.waiting_for_process = false;
+                    return self.connect_or_wait();
                 }
             }
 
             Message::CaptureModeChanged(mode) => {
-                let was_streaming = !matches!(self.state.stream_state, StreamState::Disconnected);
                 self.state.capture_mode = mode;
                 self.save_settings();
 
-                if was_streaming {
+                if self.connect_requested {
                     self.streamer.stop();
-                    self.state.log_messages.clear();
-                    return self.update(Message::Connect);
+                    self.active_process_pid = None;
+                    self.waiting_for_process = false;
+                    return self.connect_or_wait();
                 }
             }
 
@@ -340,6 +310,43 @@ impl Application for PulseStreamApp {
                         self.state.selected_device = self.state.devices.first().cloned();
                     }
                 }
+
+                // A process-loopback stream is tied to a PID. Watch the saved
+                // executable so we can stop cleanly on exit and reattach when
+                // the application is launched again with a new PID.
+                if self.connect_requested
+                    && self.state.capture_mode == CaptureMode::WasapiLoopback
+                {
+                    if let Some(process_name) = self.state.selected_process.clone() {
+                        match crate::audio::find_process_id_by_name(&process_name) {
+                            Some(pid) if self.active_process_pid != Some(pid) => {
+                                if self.active_process_pid.is_some() {
+                                    self.streamer.stop();
+                                }
+                                self.push_log(format!(
+                                    "Found {} (PID {}). Starting process capture.",
+                                    process_name, pid
+                                ));
+                                return self.start_stream_with_pid(Some(pid));
+                            }
+                            None if self.active_process_pid.is_some() => {
+                                let old_pid = self.active_process_pid.take().unwrap();
+                                self.streamer.stop();
+                                self.waiting_for_process = true;
+                                self.state.stream_state = StreamState::Connecting;
+                                self.push_log(format!(
+                                    "{} (PID {}) exited. Waiting for it to restart.",
+                                    process_name, old_pid
+                                ));
+                            }
+                            None => {
+                                // Keep the UI in a cancellable waiting state.
+                                self.state.stream_state = StreamState::Connecting;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
             Message::Noop => {}
         }
@@ -415,6 +422,86 @@ impl Application for PulseStreamApp {
 }
 
 impl PulseStreamApp {
+    fn push_log(&mut self, message: String) {
+        if self.state.log_messages.len() >= 200 {
+            self.state.log_messages.pop_front();
+        }
+        self.state.log_messages.push_back(message);
+    }
+
+    fn connect_or_wait(&mut self) -> Command<Message> {
+        if self.state.server.trim().is_empty() {
+            return Command::none();
+        }
+
+        let process_id = if self.state.capture_mode == CaptureMode::WasapiLoopback {
+            if let Some(process_name) = self.state.selected_process.as_deref() {
+                match crate::audio::find_process_id_by_name(process_name) {
+                    Some(pid) => Some(pid),
+                    None => {
+                        if !self.waiting_for_process {
+                            self.push_log(format!(
+                                "Waiting for {} to start. Audio capture will begin automatically.",
+                                process_name
+                            ));
+                        }
+                        self.waiting_for_process = true;
+                        self.state.stream_state = StreamState::Connecting;
+                        self.save_settings();
+                        return Command::none();
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        self.start_stream_with_pid(process_id)
+    }
+
+    fn start_stream_with_pid(&mut self, process_id: Option<u32>) -> Command<Message> {
+        let server = self.state.server.trim().to_string();
+        if server.is_empty() {
+            return Command::none();
+        }
+
+        let port: u16 = self.state.port.parse().unwrap_or(4714);
+        let rate: u32 = self.state.rate.parse().unwrap_or(48000);
+        let channels: u16 = self.state.channels.parse().unwrap_or(2);
+        let device_id = self.state.selected_device.as_ref().and_then(|d| {
+            if d.id.is_empty() {
+                None
+            } else {
+                Some(d.id.clone())
+            }
+        });
+
+        let (final_device_id, final_mute) =
+            if self.state.capture_mode == CaptureMode::VbCable {
+                (crate::audio::detect_vb_cable().map(|d| d.id), false)
+            } else {
+                (device_id, self.state.mute_local_output)
+            };
+
+        self.active_process_pid = process_id;
+        self.waiting_for_process = false;
+        self.save_settings();
+        self.streamer.start(crate::audio::StreamConfig {
+            server,
+            port,
+            rate,
+            channels,
+            device_id: final_device_id,
+            process_id,
+            mute_local_output: final_mute,
+            capture_mode: self.state.capture_mode.clone(),
+        });
+
+        Command::none()
+    }
+
     fn save_settings(&self) {
         let settings = AppSettings {
             server: self.state.server.clone(),
@@ -428,6 +515,7 @@ impl PulseStreamApp {
                     Some(d.id.clone())
                 }
             }),
+            selected_process: self.state.selected_process.clone(),
             auto_connect: self.state.auto_connect,
             start_with_windows: self.state.start_with_windows,
             minimize_to_tray: self.state.minimize_to_tray,
