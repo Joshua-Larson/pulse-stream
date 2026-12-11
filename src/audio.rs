@@ -19,6 +19,11 @@ use windows::Win32::Media::Audio::*;
 #[cfg(windows)]
 use windows::Win32::System::Com::*;
 #[cfg(windows)]
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+    TH32CS_SNAPPROCESS,
+};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, *,
 };
@@ -448,6 +453,58 @@ pub fn get_audio_processes() -> Vec<ProcessInfo> {
 #[cfg(not(windows))]
 pub fn get_audio_processes() -> Vec<ProcessInfo> {
     Vec::new()
+}
+
+/// Find a running process by executable name (or file stem).
+/// This deliberately does not depend on an active Core Audio session, so a
+/// saved per-app selection can be resolved before the app starts playing audio.
+#[cfg(windows)]
+pub fn find_process_id_by_name(process_name: &str) -> Option<u32> {
+    let expected = normalize_process_name(process_name);
+    if expected.is_empty() {
+        return None;
+    }
+
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+        let mut found = None;
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&ch| ch == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let executable = String::from_utf16_lossy(&entry.szExeFile[..end]);
+
+                if normalize_process_name(&executable) == expected {
+                    found = Some(entry.th32ProcessID);
+                    break;
+                }
+
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+
+        let _ = CloseHandle(snapshot);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+pub fn find_process_id_by_name(_process_name: &str) -> Option<u32> {
+    None
+}
+
+fn normalize_process_name(name: &str) -> String {
+    let file_name = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    let lower = file_name.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
 #[cfg(windows)]
