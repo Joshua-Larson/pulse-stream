@@ -332,17 +332,15 @@ impl Application for PulseStreamApp {
                                 ));
                                 return self.start_stream_with_pid(Some(pid));
                             }
-                            None if self.active_process_pid.is_some() => {
-                                let old_pid = self.active_process_pid.take().unwrap();
-                                self.streamer.stop();
-                                self.waiting_for_process = true;
-                                self.state.stream_state = StreamState::Connecting;
-                                self.push_log(format!(
-                                    "{} (PID {}) exited. Waiting for it to restart.",
-                                    process_name, old_pid
-                                ));
-                            }
                             None => {
+                                if let Some(old_pid) = self.active_process_pid.take() {
+                                    self.streamer.stop();
+                                    self.waiting_for_process = true;
+                                    self.push_log(format!(
+                                        "{} (PID {}) exited. Waiting for it to restart.",
+                                        process_name, old_pid
+                                    ));
+                                }
                                 // Keep the UI in a cancellable waiting state.
                                 self.state.stream_state = StreamState::Connecting;
                             }
