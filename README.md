@@ -53,7 +53,7 @@ cargo run
 cargo test
 ```
 
-193 tests cover input validation, settings serialization, audio streamer lifecycle, theme properties, capture mode, and app state transitions.
+197 tests cover input validation, settings serialization, audio streamer lifecycle, theme properties, capture mode, and app state transitions.
 
 ## Usage
 
