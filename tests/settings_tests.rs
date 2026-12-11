@@ -9,6 +9,7 @@ fn default_settings_values() {
     assert_eq!(s.rate, 48000);
     assert_eq!(s.channels, 2);
     assert!(s.device_id.is_none());
+    assert!(s.selected_process.is_none());
     assert!(!s.auto_connect);
     assert!(s.start_with_windows);
     assert!(s.minimize_to_tray);
@@ -25,6 +26,7 @@ fn settings_serialization_roundtrip() {
         rate: 96000,
         channels: 6,
         device_id: Some("device-123".to_string()),
+        selected_process: Some("soloist".to_string()),
         auto_connect: true,
         start_with_windows: true,
         minimize_to_tray: false,
@@ -41,6 +43,7 @@ fn settings_serialization_roundtrip() {
     assert_eq!(restored.rate, 96000);
     assert_eq!(restored.channels, 6);
     assert_eq!(restored.device_id, Some("device-123".to_string()));
+    assert_eq!(restored.selected_process.as_deref(), Some("soloist"));
     assert!(restored.auto_connect);
     assert!(restored.start_with_windows);
     assert!(!restored.minimize_to_tray);
@@ -59,11 +62,22 @@ fn settings_deserialization_with_missing_fields() {
     assert_eq!(s.rate, 48000);
     assert_eq!(s.channels, 2);
     assert!(s.device_id.is_none());
+    assert!(s.selected_process.is_none());
     assert!(!s.auto_connect);
     assert!(s.start_with_windows);
     assert!(s.minimize_to_tray);
     assert!(!s.mute_local_output);
     assert!(s.dark_theme);
+}
+
+#[test]
+fn settings_deserialization_without_selected_process_remains_compatible() {
+    let json = r#"{"server":"192.168.1.20","auto_connect":true}"#;
+    let settings: AppSettings = serde_json::from_str(json).unwrap();
+
+    assert_eq!(settings.server, "192.168.1.20");
+    assert!(settings.selected_process.is_none());
+    assert!(settings.auto_connect);
 }
 
 #[test]
@@ -188,6 +202,7 @@ fn settings_save_load_roundtrip_on_disk() {
         rate: 96000,
         channels: 6,
         device_id: Some("device-xyz".to_string()),
+        selected_process: Some("soloist".to_string()),
         auto_connect: true,
         start_with_windows: false,
         minimize_to_tray: false,
@@ -208,6 +223,7 @@ fn settings_save_load_roundtrip_on_disk() {
     assert_eq!(loaded.rate, 96000);
     assert_eq!(loaded.channels, 6);
     assert_eq!(loaded.device_id, Some("device-xyz".to_string()));
+    assert_eq!(loaded.selected_process.as_deref(), Some("soloist"));
     assert!(loaded.auto_connect);
     assert!(!loaded.start_with_windows);
     assert!(!loaded.minimize_to_tray);
