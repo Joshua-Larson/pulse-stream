@@ -388,6 +388,15 @@ fn build_audio_fields(state: &AppState, mode: ThemeMode) -> Element<'_, Message>
     }
 
     let mut process_names: Vec<String> = vec!["All apps (system audio)".to_string()];
+    if let Some(ref selected) = state.selected_process {
+        if !state
+            .processes
+            .iter()
+            .any(|process| process.name.eq_ignore_ascii_case(selected))
+        {
+            process_names.push(selected.clone());
+        }
+    }
     process_names.extend(state.processes.iter().map(|p| p.name.clone()));
     let selected_process = state
         .selected_process

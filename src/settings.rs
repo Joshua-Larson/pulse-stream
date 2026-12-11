@@ -15,6 +15,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub device_id: Option<String>,
     #[serde(default)]
+    pub selected_process: Option<String>,
+    #[serde(default)]
     pub auto_connect: bool,
     #[serde(default = "default_true")]
     pub start_with_windows: bool,
@@ -55,6 +57,7 @@ impl Default for AppSettings {
             rate: default_rate(),
             channels: default_channels(),
             device_id: None,
+            selected_process: None,
             auto_connect: false,
             start_with_windows: true,
             minimize_to_tray: true,

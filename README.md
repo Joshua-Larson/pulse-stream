@@ -11,6 +11,7 @@ Stream Windows audio to a Linux machine over TCP using ALSA. Built with Rust and
 - **WASAPI loopback capture** — captures system audio with low latency using Windows Audio Session API
 - **VB-CABLE capture mode** — optional alternative that captures from [VB-CABLE](https://vb-audio.com/Cable/) virtual audio device; auto-detected when installed, no local speaker output and no mute workaround needed
 - **Per-app audio capture** — isolate and stream audio from a single application via process loopback
+- **Persistent process selection** — remembers the selected application, waits for it to launch, and reattaches when it restarts
 - **Auto server discovery** — scans the local subnet to find receivers
 - **Real-time stats** — displays bandwidth, latency, capture format, and uptime
 - **System volume integration** — reads Windows volume/mute state and applies it to the stream
@@ -52,7 +53,7 @@ cargo run
 cargo test
 ```
 
-193 tests cover input validation, settings serialization, audio streamer lifecycle, theme properties, capture mode, and app state transitions.
+197 tests cover input validation, settings serialization, audio streamer lifecycle, theme properties, capture mode, and app state transitions.
 
 ## Usage
 
@@ -205,6 +206,7 @@ Settings are stored at:
 | `rate`            | `48000` | Sample rate in Hz                  |
 | `channels`        | `2`     | Channel count (1–8)                |
 | `device_id`       | `null`  | Audio output device (null = default) |
+| `selected_process` | `null` | Selected app process name (null = all apps) |
 | `auto_connect`    | `false` | Connect on startup                 |
 | `start_with_windows` | `true` | Register in Windows startup       |
 | `minimize_to_tray`| `true`  | Start hidden in tray; minimize on close |
@@ -260,6 +262,7 @@ The sender side (WASAPI capture → TCP send) adds ~12 ms total. The **ALSA rece
 - **Single receiver** — streams to one TCP endpoint at a time; no multicast or multi-client support
 - **No sample rate conversion** — the sender captures at the device's native rate and sends as-is. The `rate` and `channels` fields must match the receiver's `aplay` configuration
 - **Per-app capture requires Windows 10 2004+** — process loopback (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`) is only available on Windows 10 version 2004 and later
+- When an app is selected, PulseStream matches its executable name, waits if it is not running, and reattaches when Windows assigns it a new PID. It does not fall back to system-wide audio while waiting.
 - **System tray requires a window manager** — the tray icon uses OS-level system tray APIs; headless or terminal-only Windows environments are not supported
 
 ## License
