@@ -280,6 +280,9 @@ impl Application for PulseStreamApp {
                 self.state.scanning = false;
                 if let Some(ip) = found {
                     self.state.server = ip;
+                    if self.state.auto_connect {
+                        return self.update(Message::Connect);
+                    }
                 }
             }
 
