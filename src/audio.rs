@@ -1170,3 +1170,28 @@ fn set_tcp_keepalive(tcp: &TcpStream) {
 
 #[cfg(not(windows))]
 fn set_tcp_keepalive(_tcp: &TcpStream) {}
+
+
+#[cfg(test)]
+mod process_name_tests {
+    use super::normalize_process_name;
+
+    #[test]
+    fn process_name_matches_with_or_without_exe_extension() {
+        assert_eq!(normalize_process_name("soloist.exe"), "soloist");
+        assert_eq!(normalize_process_name("Soloist"), "soloist");
+    }
+
+    #[test]
+    fn process_name_accepts_windows_paths() {
+        assert_eq!(
+            normalize_process_name(r"C:\\Program Files\\Soloist\\soloist.exe"),
+            "soloist"
+        );
+    }
+
+    #[test]
+    fn process_name_accepts_unix_style_paths() {
+        assert_eq!(normalize_process_name("/opt/soloist/soloist.exe"), "soloist");
+    }
+}
